@@ -147,26 +147,31 @@ CONDITION_DROPDOWNS: Dict[str, Dict[str, str]] = {
         "craigslist": "new",
         "facebook": "New",
         "freecycle": "New",
+        "ebay": "New",
     },
     "like_new": {
         "craigslist": "like new",
         "facebook": "Used - Like New",
         "freecycle": "Like New",
+        "ebay": "Open box",
     },
     "good": {
         "craigslist": "good",
         "facebook": "Used - Good",
         "freecycle": "Good",
+        "ebay": "Used",
     },
     "fair": {
         "craigslist": "fair",
         "facebook": "Used - Fair",
         "freecycle": "Fair",
+        "ebay": "Used",
     },
     "salvage": {
         "craigslist": "salvage",
         "facebook": "Used - Fair",
         "freecycle": "For Parts / Repair",
+        "ebay": "For parts or not working",
     },
 }
 

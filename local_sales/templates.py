@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from .album import AlbumBundle
 
 
-CANONICAL_SERVICES = ("craigslist", "facebook", "freecycle")
+CANONICAL_SERVICES = ("craigslist", "facebook", "freecycle", "ebay")
 
 SERVICE_ALIASES = {
     "craigslist": "craigslist",
@@ -26,18 +26,22 @@ SERVICE_ALIASES = {
     "freecycle.com": "freecycle",
     "freecycle.org": "freecycle",
     "fc": "freecycle",
+    "ebay": "ebay",
+    "ebay.com": "ebay",
 }
 
 SERVICE_DISPLAY_NAMES = {
     "craigslist": "Craigslist",
     "facebook": "Facebook Marketplace",
     "freecycle": "Freecycle",
+    "ebay": "eBay",
 }
 
 DEFAULT_SERVICE_URLS = {
     "craigslist": "https://post.craigslist.org",
     "facebook": "https://www.facebook.com/marketplace/create/item",
     "freecycle": "https://www.freecycle.org/town/ArlingtonVA",
+    "ebay": "https://www.ebay.com/sl/prelist/suggest",
 }
 
 DEFAULT_COMMON_TEXT = (
@@ -57,6 +61,10 @@ DEFAULT_SERVICE_UNIQUE_TEXT = {
     "freecycle": (
         "Freecycle OFFER: Please reply via Freecycle with your proposed pickup "
         "day and time window in Arlington."
+    ),
+    "ebay": (
+        "Ships promptly via ShipBoss (USPS/UPS/FedEx) with tracking from Arlington, VA. "
+        "Please review all photos and ask any questions before purchasing."
     ),
 }
 
@@ -108,6 +116,8 @@ class ItemDetails:
     manufacturer_description: Optional[str] = None
     condition_dropdowns: Dict[str, str] = field(default_factory=dict)
     price_suggestion: Optional[Dict[str, Any]] = None
+    ebay_price: Optional[str] = None
+    ebay_comparison: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -201,7 +211,8 @@ def render_service_description(
 ) -> str:
     """Render a service-specific description combining item body, common text, and unique text."""
     svc = normalize_service_name(service)
-    formatted_price = format_price_for_service(item.price, svc)
+    raw_service_price = item.ebay_price if (svc == "ebay" and item.ebay_price) else item.price
+    formatted_price = format_price_for_service(raw_service_price, svc)
 
     lines: List[str] = [
         f"{item.title.strip()} — {formatted_price}",
@@ -209,7 +220,7 @@ def render_service_description(
         item.body.strip(),
         "",
         f"Condition: {item.condition.strip()}",
-        f"Pickup Location: {item.location.strip()}",
+        f"{'Ships From' if svc == 'ebay' else 'Pickup Location'}: {item.location.strip()}",
     ]
     if item.dimensions:
         lines.append(f"Dimensions / Specs: {item.dimensions.strip()}")
@@ -232,13 +243,22 @@ def render_service_description(
         if item.manufacturer_url:
             lines.append(f"Manufacturer Product Page: {item.manufacturer_url.strip()}")
 
-    lines.extend(
-        [
-            "",
-            "Terms (All Listings):",
-            config.common_text.strip(),
-        ]
-    )
+    if svc != "ebay":
+        lines.extend(
+            [
+                "",
+                "Terms (All Listings):",
+                config.common_text.strip(),
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                "",
+                "Shipping & Payment:",
+                "Payment via eBay checkout. Shipped via ShipBoss with tracking.",
+            ]
+        )
 
     unique_block = config.service_unique_text.get(svc, "").strip()
     if unique_block:
@@ -279,8 +299,17 @@ def _build_launchpad_html(bundle_payload: Dict[str, Any]) -> str:
     if item_meta.get("price_suggestion"):
         ps = item_meta["price_suggestion"]
         enrichment_bits.append(
-            f"Suggested Price: <strong>${ps['recommended_price']}</strong> (range ${ps['low_price']}–${ps['high_price']})"
+            f"Suggested Local Price: <strong>${ps['recommended_price']}</strong> (range ${ps['low_price']}–${ps['high_price']})"
         )
+    if item_meta.get("ebay_comparison"):
+        ec = item_meta["ebay_comparison"]
+        if ec.get("ebay_net") is not None:
+            rec_label = "LIST ON EBAY" if ec.get("should_list_on_ebay") else "SELL LOCALLY"
+            enrichment_bits.append(
+                f"eBay vs Local: <strong>{rec_label}</strong> "
+                f"(eBay net <strong>${ec['ebay_net']:.2f}</strong> vs Local <strong>${ec['local_net']:.2f}</strong>, "
+                f"ShipBoss ${ec['shipboss_shipping_cost']:.2f})"
+            )
     enrichment_line = (
         "<p>" + " &bull; ".join(enrichment_bits) + "</p>" if enrichment_bits else ""
     )
@@ -392,13 +421,14 @@ def render_all_listings(
         text_path = listings_dir / f"{svc}.txt"
         text_path.write_text(description, encoding="utf-8")
 
+        raw_svc_price = item.ebay_price if (svc == "ebay" and item.ebay_price) else item.price
         listings[svc] = {
             "service": svc,
             "display_name": SERVICE_DISPLAY_NAMES[svc],
             "post_url": config.service_urls.get(svc, DEFAULT_SERVICE_URLS[svc]),
             "title": item.title.strip(),
-            "price": numeric_price_value(item.price, svc),
-            "formatted_price": format_price_for_service(item.price, svc),
+            "price": numeric_price_value(raw_svc_price, svc),
+            "formatted_price": format_price_for_service(raw_svc_price, svc),
             "condition": item.condition.strip(),
             "condition_dropdown": item.condition_dropdowns.get(svc, item.condition.strip()),
             "location": item.location.strip(),
@@ -407,6 +437,7 @@ def render_all_listings(
             "model_number": item.model_number,
             "manufacturer_url": item.manufacturer_url,
             "price_suggestion": item.price_suggestion,
+            "ebay_comparison": item.ebay_comparison,
             "description": description,
             "common_text": config.common_text.strip(),
             "service_unique_text": config.service_unique_text.get(svc, "").strip(),
@@ -420,6 +451,7 @@ def render_all_listings(
             "title": item.title.strip(),
             "body": item.body.strip(),
             "price": item.price,
+            "ebay_price": item.ebay_price,
             "condition": item.condition.strip(),
             "condition_dropdowns": dict(item.condition_dropdowns),
             "location": item.location.strip(),
@@ -432,6 +464,7 @@ def render_all_listings(
             "manufacturer_url": item.manufacturer_url,
             "manufacturer_description": item.manufacturer_description,
             "price_suggestion": item.price_suggestion,
+            "ebay_comparison": item.ebay_comparison,
         },
         "selected_services": canonical_services,
         "listings": listings,

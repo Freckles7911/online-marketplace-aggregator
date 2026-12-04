@@ -143,6 +143,48 @@ POSTING_TARGETS: Dict[str, PostingTarget] = {
             'input[name="password"]',
         ),
     ),
+    "ebay": PostingTarget(
+        service="ebay",
+        display_name="eBay",
+        post_url="https://www.ebay.com/sl/prelist/suggest",
+        title_selectors=(
+            'input[aria-label*="Title" i]',
+            'input[name="title"]',
+            'input[placeholder*="Tell us what you" i]',
+        ),
+        price_selectors=(
+            'input[aria-label*="Price" i]',
+            'input[name="price"]',
+            'input[id*="price" i]',
+        ),
+        postal_selectors=(
+            'input[aria-label*="ZIP" i]',
+            'input[name="postalCode"]',
+        ),
+        description_selectors=(
+            'textarea[aria-label*="Description" i]',
+            'textarea[name="description"]',
+            'div[contenteditable="true"]',
+        ),
+        condition_selectors=(
+            'select[aria-label*="Condition" i]',
+            'button[aria-label*="Condition" i]',
+            '[data-testid*="condition" i]',
+        ),
+        file_input_selectors=(
+            'input[type="file"][accept*="image"]',
+            'input[type="file"]',
+        ),
+        publish_selectors=(
+            'button:has-text("List it")',
+            'button:has-text("Submit")',
+        ),
+        login_indicators=(
+            "signin.ebay.com",
+            'input[name="userid"]',
+            'input[id="userid"]',
+        ),
+    ),
 }
 
 

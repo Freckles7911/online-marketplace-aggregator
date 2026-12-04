@@ -19,6 +19,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from local_sales.album import GooglePhotosClient, collect_images, create_dated_album
+from local_sales.ebay_comparison import (
+    compare_local_vs_ebay,
+    parse_ebay_sold_prices_from_html,
+)
 from local_sales.enrichment import (
     estimate_condition,
     extract_manufacturer_description,
@@ -630,6 +634,118 @@ class LocalSalesTests(unittest.TestCase):
                 "Dual processor noise cancellation",
                 bundle["listings"]["craigslist"]["description"],
             )
+
+    def test_ebay_html_parsing_and_shipboss_profitability(self) -> None:
+        sample_html = """
+        <ul>
+          <li class="s-item"><span class="s-item__price">$210.00</span></li>
+          <li class="s-item"><span class="s-item__price">$230.00</span></li>
+          <li class="s-item"><span class="s-item__price">$220.00</span></li>
+        </ul>
+        """
+        prices = parse_ebay_sold_prices_from_html(sample_html)
+        self.assertEqual(prices, [210.0, 230.0, 220.0])
+
+        # Case 1: eBay is more profitable after fees + ShipBoss shipping
+        comp_ebay = compare_local_vs_ebay(
+            title="Sony WH-1000XM5 Headphones",
+            local_price=140.0,
+            ebay_text=sample_html,
+            shipboss_rate=7.25,
+        )
+        self.assertEqual(comp_ebay.ebay_sale_price, 220.0)
+        self.assertTrue(comp_ebay.should_list_on_ebay)
+        self.assertEqual(comp_ebay.recommended_channel, "ebay")
+        self.assertGreater(comp_ebay.ebay_net, 140.0)
+
+        # Case 2: Heavy item with high ShipBoss rate -> local is more profitable
+        comp_local = compare_local_vs_ebay(
+            title="Heavy Office Chair",
+            local_price=190.0,
+            explicit_ebay_price=220.0,
+            shipboss_rate=38.50,
+        )
+        self.assertFalse(comp_local.should_list_on_ebay)
+        self.assertEqual(comp_local.recommended_channel, "local")
+        self.assertLess(comp_local.ebay_net, 190.0)
+
+    def test_cli_prepare_auto_lists_ebay_when_more_profitable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pic_dir = root / "pics"
+            pic_dir.mkdir()
+            (pic_dir / "item.jpg").write_bytes(
+                build_jpeg_with_exif("2026:05:10 12:00:00")
+            )
+            cli = str(PROJECT_ROOT / "local_sales_poster.py")
+
+            # Profitable on eBay -> auto-adds 'ebay'
+            proc_ebay = subprocess.run(
+                [
+                    sys.executable,
+                    cli,
+                    "prepare",
+                    str(pic_dir),
+                    "--title",
+                    "Sony WH-1000XM5 Headphones",
+                    "--description",
+                    "Like new noise cancelling headphones.",
+                    "--price",
+                    "150",
+                    "--compare-ebay",
+                    "--ebay-price",
+                    "280",
+                    "--shipboss-rate",
+                    "8.50",
+                    "--targets",
+                    "craigslist",
+                    "--output-dir",
+                    str(root / "out1"),
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data_ebay = json.loads(proc_ebay.stdout)
+            self.assertIn("ebay", data_ebay["selected_services"])
+            bundle_ebay = load_listing_bundle(Path(data_ebay["bundle_json_path"]))
+            self.assertIn("ebay", bundle_ebay["listings"])
+            self.assertEqual(bundle_ebay["listings"]["ebay"]["price"], "280.00")
+            self.assertIn("ShipBoss", bundle_ebay["listings"]["ebay"]["description"])
+            self.assertNotIn("Cash only", bundle_ebay["listings"]["ebay"]["description"])
+
+            # Not profitable on eBay -> does NOT add 'ebay'
+            proc_local = subprocess.run(
+                [
+                    sys.executable,
+                    cli,
+                    "prepare",
+                    str(pic_dir),
+                    "--title",
+                    "Heavy Desk",
+                    "--description",
+                    "Sturdy desk.",
+                    "--price",
+                    "100",
+                    "--compare-ebay",
+                    "--ebay-price",
+                    "115",
+                    "--shipboss-rate",
+                    "25.00",
+                    "--targets",
+                    "craigslist",
+                    "--output-dir",
+                    str(root / "out2"),
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data_local = json.loads(proc_local.stdout)
+            self.assertNotIn("ebay", data_local["selected_services"])
+            self.assertFalse(data_local["ebay_comparison"]["should_list_on_ebay"])
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from local_sales.album import (
     collect_images,
     create_dated_album,
 )
+from local_sales.ebay_comparison import compare_local_vs_ebay
 from local_sales.enrichment import enrich_listing_metadata
 from local_sales.exif_dates import find_oldest_photo
 from local_sales.posters import (
@@ -93,6 +94,53 @@ def _cmd_inspect_dates(args: argparse.Namespace) -> int:
     return 0
 
 
+def _maybe_compare_ebay(
+    *,
+    args: argparse.Namespace,
+    enriched: Dict[str, Any],
+    local_price: float,
+    origin_postal: str,
+    dimensions: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    should_run = any(
+        [
+            getattr(args, "compare_ebay", False),
+            getattr(args, "ebay_price", None) is not None,
+            getattr(args, "ebay_html_file", None) is not None,
+            getattr(args, "lookup_ebay", False),
+            getattr(args, "shipboss_rate", None) is not None,
+            getattr(args, "lookup_shipboss", False),
+        ]
+    )
+    if not should_run:
+        return None
+    comp = compare_local_vs_ebay(
+        title=args.title,
+        description=args.description,
+        local_price=local_price,
+        brand=enriched.get("brand"),
+        model_number=enriched.get("model_number"),
+        explicit_ebay_price=getattr(args, "ebay_price", None),
+        ebay_html_file=(
+            Path(args.ebay_html_file) if getattr(args, "ebay_html_file", None) else None
+        ),
+        fetch_ebay_online=getattr(args, "lookup_ebay", False),
+        buyer_paid_shipping=getattr(args, "buyer_paid_shipping", 0.0) or 0.0,
+        shipboss_rate=getattr(args, "shipboss_rate", None),
+        weight_oz=getattr(args, "weight_oz", None),
+        weight_lbs=getattr(args, "weight_lbs", None),
+        dimensions=dimensions,
+        origin_postal=origin_postal,
+        dest_postal=getattr(args, "dest_postal", "60601") or "60601",
+        lookup_shipboss=getattr(args, "lookup_shipboss", False),
+        shipboss_api_key=getattr(args, "shipboss_api_key", None),
+        packaging_cost=getattr(args, "packaging_cost", 0.0) or 0.0,
+        ebay_store=getattr(args, "ebay_store", False),
+        min_ebay_advantage=getattr(args, "min_ebay_advantage", 0.0) or 0.0,
+    )
+    return comp.to_dict()
+
+
 def _run_prepare(args: argparse.Namespace) -> Dict[str, Any]:
     cfg = _load_config(args)
     services = normalize_services(args.targets)
@@ -130,6 +178,31 @@ def _run_prepare(args: argparse.Namespace) -> Dict[str, Any]:
         else raw_price
     )
 
+    try:
+        local_price_num = float(effective_price.lstrip("$").replace(",", ""))
+    except ValueError:
+        local_price_num = float(enriched["price_suggestion"]["recommended_price"])
+
+    ebay_comparison = _maybe_compare_ebay(
+        args=args,
+        enriched=enriched,
+        local_price=local_price_num,
+        origin_postal=args.postal_code or cfg.default_postal_code,
+        dimensions=args.dimensions,
+    )
+    if (
+        ebay_comparison is not None
+        and ebay_comparison.get("should_list_on_ebay")
+        and "ebay" not in services
+    ):
+        services = list(services) + ["ebay"]
+
+    ebay_price_str = (
+        f"{ebay_comparison['ebay_sale_price']:.2f}"
+        if ebay_comparison and ebay_comparison.get("ebay_sale_price") is not None
+        else None
+    )
+
     item = ItemDetails(
         title=args.title,
         body=args.description,
@@ -146,6 +219,8 @@ def _run_prepare(args: argparse.Namespace) -> Dict[str, Any]:
         manufacturer_description=enriched.get("manufacturer_description"),
         condition_dropdowns=enriched["condition"]["dropdown_values"],
         price_suggestion=enriched["price_suggestion"],
+        ebay_price=ebay_price_str,
+        ebay_comparison=ebay_comparison,
     )
 
     rendered = render_all_listings(
@@ -173,6 +248,7 @@ def _run_prepare(args: argparse.Namespace) -> Dict[str, Any]:
     return {
         "album": album.to_dict(),
         "enrichment": enriched,
+        "ebay_comparison": ebay_comparison,
         "effective_price": effective_price,
         "bundle_json_path": rendered["bundle_json_path"],
         "launchpad_html_path": rendered["launchpad_html_path"],
@@ -213,6 +289,16 @@ def _print_prepare_summary(summary: Dict[str, Any]) -> None:
             f"  Price         : ${summary.get('effective_price')} "
             f"(suggested ${ps.get('recommended_price')}, range ${ps.get('low_price')}-${ps.get('high_price')})"
         )
+    ec = summary.get("ebay_comparison")
+    if ec:
+        if ec.get("ebay_net") is not None:
+            print(
+                f"  eBay vs Local : {ec['recommended_channel'].upper()} "
+                f"(eBay net ${ec['ebay_net']:.2f} vs Local ${ec['local_net']:.2f}, "
+                f"ShipBoss ${ec['shipboss_shipping_cost']:.2f})"
+            )
+        else:
+            print(f"  eBay vs Local : {ec['rationale']}")
     print(f"  Bundle JSON   : {summary['bundle_json_path']}")
     print(f"  Launchpad HTML: {summary['launchpad_html_path']}")
     print(f"  Services      : {', '.join(summary['selected_services'])}")
@@ -234,8 +320,20 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         explicit_condition=args.condition,
         explicit_msrp=args.msrp,
     )
+    ebay_comparison = _maybe_compare_ebay(
+        args=args,
+        enriched=enriched,
+        local_price=float(enriched["price_suggestion"]["recommended_price"])
+        if getattr(args, "local_price", None) is None
+        else float(args.local_price),
+        origin_postal=getattr(args, "postal_code", None) or "22201",
+        dimensions=getattr(args, "dimensions", None),
+    )
     if args.json:
-        print(json.dumps(enriched, indent=2))
+        payload = dict(enriched)
+        if ebay_comparison is not None:
+            payload["ebay_comparison"] = ebay_comparison
+        print(json.dumps(payload, indent=2))
         return 0
 
     print(f"Title             : {args.title}")
@@ -253,6 +351,24 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
         f"Suggested Price   : ${ps['recommended_price']} "
         f"(range ${ps['low_price']}-${ps['high_price']}; {ps['rationale']})"
     )
+    if ebay_comparison is not None:
+        print("\neBay vs. Local Profitability (with ShipBoss):")
+        print(f"  Local Net       : ${ebay_comparison['local_net']:.2f}")
+        if ebay_comparison.get("ebay_sale_price") is not None:
+            print(
+                f"  eBay Sale Price : ${ebay_comparison['ebay_sale_price']:.2f} "
+                f"(source: {ebay_comparison['ebay_comps']['source']})"
+            )
+            print(f"  eBay Fees       : -${ebay_comparison['ebay_fees']:.2f}")
+            print(
+                f"  ShipBoss Ship   : -${ebay_comparison['shipboss_shipping_cost']:.2f} "
+                f"({ebay_comparison['shipboss_quote']['carrier_service']})"
+            )
+            if ebay_comparison.get("packaging_cost", 0) > 0:
+                print(f"  Packaging Cost  : -${ebay_comparison['packaging_cost']:.2f}")
+            print(f"  eBay Net        : ${ebay_comparison['ebay_net']:.2f}")
+            print(f"  Recommendation  : {ebay_comparison['recommended_channel'].upper()}")
+        print(f"  Rationale       : {ebay_comparison['rationale']}")
     if enriched.get("manufacturer_description"):
         print("\nExtracted Manufacturer Description:")
         print(enriched["manufacturer_description"])
@@ -334,6 +450,86 @@ def _add_enrichment_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_ebay_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--compare-ebay",
+        action="store_true",
+        help="Compare local net vs. eBay sold prices (minus fees & ShipBoss shipping) and auto-add eBay if more profitable.",
+    )
+    parser.add_argument(
+        "--ebay-price",
+        type=float,
+        default=None,
+        help="Explicit eBay sold/sale price (USD) to compare against local price.",
+    )
+    parser.add_argument(
+        "--ebay-html-file",
+        default=None,
+        help="Path to saved eBay completed/sold search HTML or text file.",
+    )
+    parser.add_argument(
+        "--lookup-ebay",
+        action="store_true",
+        help="Fetch eBay completed/sold listings online to estimate eBay sale price.",
+    )
+    parser.add_argument(
+        "--shipboss-rate",
+        type=float,
+        default=None,
+        help="Explicit ShipBoss shipping quote (USD).",
+    )
+    parser.add_argument(
+        "--lookup-shipboss",
+        action="store_true",
+        help="Fetch live cheapest shipping rate from ShipBoss API (uses --shipboss-api-key or SHIPBOSS_API_KEY).",
+    )
+    parser.add_argument(
+        "--shipboss-api-key",
+        default=None,
+        help="ShipBoss API key for live rate shopping.",
+    )
+    parser.add_argument(
+        "--weight-oz",
+        type=float,
+        default=None,
+        help="Package weight in ounces for ShipBoss shipping calculation.",
+    )
+    parser.add_argument(
+        "--weight-lbs",
+        type=float,
+        default=None,
+        help="Package weight in pounds for ShipBoss shipping calculation.",
+    )
+    parser.add_argument(
+        "--dest-postal",
+        default="60601",
+        help="Representative destination ZIP code for ShipBoss shipping estimate (default: 60601).",
+    )
+    parser.add_argument(
+        "--buyer-paid-shipping",
+        type=float,
+        default=0.0,
+        help="Shipping charged to eBay buyer in USD (default: 0.0 / free shipping).",
+    )
+    parser.add_argument(
+        "--packaging-cost",
+        type=float,
+        default=0.0,
+        help="Estimated box/packing material cost in USD (default: 0.0).",
+    )
+    parser.add_argument(
+        "--ebay-store",
+        action="store_true",
+        help="Use eBay Basic Store+ final value fee rate (12.7%%) instead of standard (13.6%%).",
+    )
+    parser.add_argument(
+        "--min-ebay-advantage",
+        type=float,
+        default=0.0,
+        help="Minimum extra net profit (USD) required to recommend/list on eBay over local pickup.",
+    )
+
+
 def _add_prepare_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "positional_images",
@@ -377,6 +573,7 @@ def _add_prepare_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--notes", default=None, help="Optional extra item notes.")
     parser.add_argument("--category", default=None, help="Optional category hint.")
     _add_enrichment_arguments(parser)
+    _add_ebay_arguments(parser)
     parser.add_argument(
         "--strip-exif",
         action=argparse.BooleanOptionalAction,
@@ -521,7 +718,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_analyze.add_argument("--title", required=True, help="Item title.")
     p_analyze.add_argument("--description", "--body", dest="description", required=True, help="Item description text.")
     p_analyze.add_argument("--condition", default="auto", help="Explicit condition or 'auto'.")
+    p_analyze.add_argument("--local-price", type=float, default=None, help="Override local asking price for eBay comparison.")
+    p_analyze.add_argument("--dimensions", default=None, help="Optional package dimensions (e.g. 12x8x6) for ShipBoss.")
+    p_analyze.add_argument("--postal-code", default="22201", help="Origin ZIP code (default: 22201).")
     _add_enrichment_arguments(p_analyze)
+    _add_ebay_arguments(p_analyze)
     p_analyze.add_argument("--json", action="store_true", help="Output JSON.")
     p_analyze.set_defaults(func=_cmd_analyze)
 

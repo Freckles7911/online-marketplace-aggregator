@@ -8,6 +8,8 @@
 // @match        *://*.craigslist.org/post/*
 // @match        *://*.facebook.com/marketplace/create/*
 // @match        *://*.freecycle.org/*
+// @match        *://*.ebay.com/sl/*
+// @match        *://bulksell.ebay.com/*
 // @grant        none
 // ==/UserScript==
 
@@ -19,6 +21,7 @@
     if (host.includes("craigslist.org")) return "craigslist";
     if (host.includes("facebook.com")) return "facebook";
     if (host.includes("freecycle.org")) return "freecycle";
+    if (host.includes("ebay.com")) return "ebay";
     return null;
   })();
 
@@ -118,6 +121,10 @@
       fillFirst(['input[name="subject"]', 'input[name="title"]'], listing.title);
       fillFirst(['input[name="location"]', 'input[name="postcode"]'], listing.location);
       fillFirst(['textarea[name="description"]', 'textarea[name="body"]', "textarea"], listing.description);
+    } else if (DETECTED_SERVICE === "ebay") {
+      fillFirst(['input[aria-label*="Title" i]', 'input[name="title"]'], listing.title);
+      fillFirst(['input[aria-label*="Price" i]', 'input[name="price"]'], String(listing.price));
+      fillFirst(['textarea[aria-label*="Description" i]', 'textarea[name="description"]'], listing.description);
     }
 
     selectConditionDropdown(DETECTED_SERVICE, listing);

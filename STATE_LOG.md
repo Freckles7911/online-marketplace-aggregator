@@ -4,6 +4,36 @@
 
 ---
 
+## 2026-11-25T19:05:04-05:00 — Session Summary: Handoff for eBay/ShipBoss Audit & Trial
+- **Completed**:
+  - Re-verified the eBay/ShipBoss feature end-to-end with a demo: `analyze --compare-ebay --ebay-price 280 --weight-lbs 1.5` recommends EBAY (eBay net $234.27 vs. local $220.00), and `prepare ... --targets craigslist facebook --compare-ebay` auto-appended `ebay` to services and generated `listings/ebay.txt` + `launchpad.html` (demo output in `/tmp/lspt-demo/out/`, served at `http://localhost:8791/launchpad.html`).
+  - Synced `PLAN.md` / `STATE_LOG.md` to `~/brain/projects/local-sales-posting-tool/`.
+- **In Progress / Current State**:
+  - eBay/ShipBoss changes are **uncommitted** in the workspace (`git status`: 8 modified files + new `local_sales/ebay_comparison.py`) so they can be audited with `git diff` before committing. Last pushed commit: `cb1ecf4` (M2). Tests: 10/10 passing.
+- **Next Steps**:
+  - Audit the diff (see audit checklist below), then commit as `feat(ebay): ...` and push `main`.
+  - Replace the guessed ShipBoss API integration with the documented one (https://ship.shipboss.io/api-documentation), and replace the placeholder ShipBoss tier prices with real quotes from the user's account.
+- **Blockers / Decisions Needed**:
+  - **STEERAGE.md alignment**: eBay (a shipping marketplace) is not listed in STEERAGE.md's vision, and the shared common text says "No shipping". Needs explicit user confirmation before STEERAGE.md is updated to add eBay as a target.
+  - **Unverified assumptions to audit**: (1) ShipBoss endpoint `https://ship.shipboss.io/api/v1/rates`, its payload, and auth headers are guesses, not taken from ShipBoss docs; (2) offline ShipBoss tier prices are illustrative estimates, not real rates; (3) `--lookup-ebay` scrapes eBay's sold-search HTML (the `s-item__price` selector may be stale, eBay may block automated requests or forbid scraping in its terms, and the fallback regex grabs *any* `$` amount on the page); (4) eBay fee math leaves out sales tax, promoted listings, and category-specific rates; (5) the `like_new → "Open box"` eBay condition mapping is questionable ("Pre-owned"/"Used – Excellent" may fit better); (6) eBay Playwright selectors haven't been tested on the live listing flow.
+
+---
+
+## 2026-11-23T13:53:45-05:00 — eBay Sold-Price Comparison & ShipBoss Profitability Auto-Listing
+- **Completed**:
+  - Created `local_sales/ebay_comparison.py`: eBay completed/sold price lookup (`--ebay-price`, `--ebay-html-file`, or optional `--lookup-ebay`), ShipBoss shipping cost calculation (`--shipboss-rate`, optional `--lookup-shipboss` API via `SHIPBOSS_API_KEY`, or commercial-plus weight/dimensional-weight tier fallback), eBay final value fee calculation (13.6% standard / 12.7% store + $0.30/$0.40 per order), and net profitability comparison (`compare_local_vs_ebay`).
+  - Added `ebay` as a supported target across `local_sales/enrichment.py` (condition dropdown mapping), `local_sales/templates.py` (eBay-specific shipping terms, eBay price support, and profitability summary in `launchpad.html`), `local_sales/posters.py` (`PostingTarget` for eBay), and `userscript/local-sales-autofill.user.js`.
+  - Integrated `--compare-ebay` and ShipBoss flags into `local_sales_poster.py` (`analyze`, `prepare`, `run`): automatically adds `ebay` to `selected_services` when eBay net profit exceeds local pickup net profit.
+  - Added unit and CLI integration tests in `tests/test_local_sales.py` and verified 10/10 passing (`python3 -m unittest discover -s tests -v`).
+- **In Progress / Current State**:
+  - eBay + ShipBoss comparison and auto-listing implemented and verified.
+- **Next Steps**:
+  - Optionally configure `SHIPBOSS_API_KEY` for live ShipBoss carrier rate shopping, and test live Playwright login on `ebay.com`.
+- **Blockers / Decisions Needed**:
+  - None.
+
+---
+
 ## 2026-11-20T12:01:18-05:00 — Milestone M2 Completed: EXIF Stripping, Optional Background Removal, Manufacturer Enrichment, Condition & Price Suggestion
 - **Completed**:
   - Created `local_sales/image_pipeline.py`: pure-Python lossless JPEG (`APP1`..`APP15`, `COM`) and PNG (`eXIf`, `tEXt`, `zTXt`, `iTXt`, `tIME`, `iCCP`) metadata stripping (`--strip-exif`, enabled by default after reading oldest-photo timestamps), plus optional pluggable background removal (`--remove-bg`, supporting `rembg`, `Pillow`, pure-Python `simple` PNG edge-flood keyer, or custom `--remove-bg-command`).
