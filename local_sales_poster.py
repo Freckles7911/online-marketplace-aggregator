@@ -9,7 +9,9 @@ WSL-native photo upload/form automation.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any, Dict, List, Optional, Sequence
@@ -18,6 +20,24 @@ from local_sales.album import (
     GooglePhotosClient,
     collect_images,
     create_dated_album,
+)
+from local_sales.buying import (
+    BuyHistoryStore,
+    DEFAULT_BUY_DB_PATH,
+    DEFAULT_WATCHLIST_PATH,
+    EbayBrowseClient,
+    JunkLearner,
+    WatchItem,
+    default_watchlist_examples,
+    export_scrubber_sync,
+    fetch_ccc_rss,
+    generate_deal_digest,
+    ingest_email_files,
+    ingest_imap_folder,
+    ingest_zaps_and_captures,
+    load_watchlist,
+    rank_ebay_listings,
+    save_watchlist,
 )
 from local_sales.ebay_comparison import compare_local_vs_ebay
 from local_sales.enrichment import enrich_listing_metadata
@@ -751,7 +771,409 @@ def build_parser() -> argparse.ArgumentParser:
     _add_post_arguments(p_run)
     p_run.set_defaults(func=_cmd_run)
 
+    p_watch = sub.add_parser(
+        "watch",
+        help="Buy-side watchlist, eBay Browse API anti-junk checks, alert ingestion, junk learner & Deal Digest.",
+    )
+    _add_watch_subcommands(p_watch)
+
     return parser
+
+
+def _resolve_watchlist_path(raw_path: Optional[str]) -> Path:
+    if raw_path:
+        return Path(raw_path).expanduser().resolve()
+    local_yaml = Path("watchlist.yaml")
+    if local_yaml.is_file():
+        return local_yaml.resolve()
+    local_json = Path("watchlist.json")
+    if local_json.is_file():
+        return local_json.resolve()
+    return DEFAULT_WATCHLIST_PATH
+
+
+def _cmd_watch_init(args: argparse.Namespace) -> int:
+    wl_path = (
+        Path(args.watchlist).expanduser().resolve()
+        if args.watchlist
+        else DEFAULT_WATCHLIST_PATH
+    )
+    if wl_path.exists() and not args.force:
+        items = load_watchlist(wl_path)
+    else:
+        items = default_watchlist_examples()
+        save_watchlist(items, wl_path)
+
+    store = BuyHistoryStore(Path(args.db) if args.db else None)
+    store.sync_watch_items(items)
+    payload = {
+        "watchlist_path": str(wl_path),
+        "db_path": str(store.db_path),
+        "item_count": len(items),
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"Initialized watchlist ({len(items)} item(s)) at: {wl_path}")
+        print(f"SQLite history store ready at: {store.db_path}")
+    return 0
+
+
+def _cmd_watch_add(args: argparse.Namespace) -> int:
+    wl_path = _resolve_watchlist_path(args.watchlist)
+    items = load_watchlist(wl_path) if wl_path.is_file() else []
+    new_item = WatchItem.from_dict(
+        {
+            "name": args.name,
+            "kind": args.kind,
+            "query": args.query or args.name,
+            "brand": args.brand,
+            "model_number": args.model_number,
+            "amazon_asin": args.asin,
+            "ccc_low_price": args.ccc_low,
+            "ccc_avg_price": args.ccc_avg,
+            "target_price": args.target_price,
+            "max_price": args.max_price,
+            "min_price_floor": args.min_floor,
+            "ebay_category_id": args.ebay_category_id,
+            "must_include": args.must_include or [],
+            "exclude_keywords": args.exclude or [],
+            "postal_code": args.postal_code,
+            "radius_miles": args.radius_miles,
+        }
+    )
+    items = [it for it in items if it.id != new_item.id] + [new_item]
+    save_watchlist(items, wl_path)
+    store = BuyHistoryStore(Path(args.db) if args.db else None)
+    store.sync_watch_items(items)
+    if args.json:
+        print(json.dumps(new_item.to_dict(), indent=2))
+    else:
+        print(f"Added watch item '{new_item.id}' -> {wl_path}")
+    return 0
+
+
+def _cmd_watch_list(args: argparse.Namespace) -> int:
+    wl_path = _resolve_watchlist_path(args.watchlist)
+    items = load_watchlist(wl_path)
+    if args.json:
+        print(json.dumps([i.to_dict() for i in items], indent=2))
+        return 0
+    print(f"Watchlist ({wl_path}): {len(items)} item(s)")
+    for item in items:
+        target = f"${item.target_price:.2f}" if item.target_price is not None else "—"
+        ccc = f"CCC avg ${item.ccc_avg_price:.2f}" if item.ccc_avg_price is not None else "no CCC avg"
+        print(f"  - [{item.kind}] {item.id}: {item.name} (target {target}, {ccc})")
+    return 0
+
+
+def _cmd_watch_ingest(args: argparse.Namespace) -> int:
+    wl_path = _resolve_watchlist_path(args.watchlist)
+    items = load_watchlist(wl_path) if wl_path.is_file() else []
+    store = BuyHistoryStore(Path(args.db) if args.db else None)
+    store.sync_watch_items(items)
+    learner = JunkLearner().fit(store.list_zap_feedback())
+
+    summary: Dict[str, Any] = {
+        "email_ingested": 0,
+        "imap_ingested": 0,
+        "ccc_rss_ingested": 0,
+        "zaps_sync": None,
+    }
+
+    email_inputs: List[Path] = []
+    if args.eml_dir:
+        email_inputs.append(Path(args.eml_dir))
+    if args.mbox:
+        email_inputs.append(Path(args.mbox))
+    if email_inputs:
+        res = ingest_email_files(
+            email_inputs, store=store, watch_items=items, learner=learner
+        )
+        summary["email_ingested"] = len(res)
+
+    if args.imap_host and args.imap_user:
+        imap_pass = args.imap_password or os.environ.get("LSPT_IMAP_PASSWORD") or ""
+        if not imap_pass:
+            raise ValueError(
+                "Provide --imap-password or set LSPT_IMAP_PASSWORD for IMAP ingestion."
+            )
+        res = ingest_imap_folder(
+            host=args.imap_host,
+            username=args.imap_user,
+            password=imap_pass,
+            folder=args.imap_folder,
+            store=store,
+            watch_items=items,
+            learner=learner,
+        )
+        summary["imap_ingested"] = len(res)
+
+    for rss in args.ccc_rss or []:
+        res = fetch_ccc_rss(rss, store=store, watch_items=items, learner=learner)
+        summary["ccc_rss_ingested"] += len(res)
+
+    if args.zaps_json:
+        summary["zaps_sync"] = ingest_zaps_and_captures(
+            Path(args.zaps_json), store=store, watch_items=items, learner=learner
+        )
+
+    if args.json:
+        print(json.dumps(summary, indent=2))
+    else:
+        print(
+            f"Ingested: emails={summary['email_ingested']}, imap={summary['imap_ingested']}, "
+            f"ccc_rss={summary['ccc_rss_ingested']}"
+        )
+        if summary["zaps_sync"]:
+            print(f"Userscript/Digest sync: {summary['zaps_sync']}")
+    return 0
+
+
+def _cmd_watch_train(args: argparse.Namespace) -> int:
+    store = BuyHistoryStore(Path(args.db) if args.db else None)
+    feedback = store.list_zap_feedback()
+    learner = JunkLearner().fit(feedback)
+    model_info = learner.export_js_model()
+    if args.json:
+        print(json.dumps(model_info, indent=2))
+    else:
+        print(
+            f"Trained JunkLearner on {learner.junk_count} junk + {learner.keep_count} keep sample(s) "
+            f"({len(model_info['feature_weights'])} active feature weights)."
+        )
+    return 0
+
+
+def _cmd_watch_check(args: argparse.Namespace) -> int:
+    wl_path = _resolve_watchlist_path(args.watchlist)
+    items = load_watchlist(wl_path)
+    store = BuyHistoryStore(Path(args.db) if args.db else None)
+    store.sync_watch_items(items)
+    learner = JunkLearner().fit(store.list_zap_feedback())
+    ebay_client = EbayBrowseClient()
+
+    fixture_path = Path(args.ebay_fixture) if args.ebay_fixture else None
+    per_watch_summary: List[Dict[str, Any]] = []
+
+    for item in items:
+        if not item.enabled:
+            continue
+        kept_count = 0
+        rejected_count = 0
+        if not args.skip_ebay and "ebay" in [p.lower() for p in item.platforms]:
+            if fixture_path is not None or ebay_client.has_credentials():
+                raw = ebay_client.search_items(item, fixture_path=fixture_path)
+                ranked = rank_ebay_listings(raw, item, learner=learner)
+                kept_count = ranked["kept_count"]
+                rejected_count = ranked["rejected_count"]
+                for deal in ranked["listings"]:
+                    store.upsert_listing(
+                        platform=deal.platform,
+                        listing_id=deal.listing_id,
+                        watch_id=deal.watch_id,
+                        title=deal.title,
+                        description=deal.description,
+                        price=deal.price,
+                        shipping=deal.shipping,
+                        landed_cost=deal.landed_cost,
+                        condition=deal.condition,
+                        seller=deal.seller,
+                        location=deal.location,
+                        url=deal.url,
+                        image_url=deal.image_url,
+                        relevance_score=deal.relevance_score,
+                        junk_prob=deal.junk_prob,
+                        junk_reasons=deal.junk_reasons,
+                        deal_score=deal.deal_score,
+                        raw=deal.raw,
+                    )
+                prices = [d.landed_cost for d in ranked["listings"] if d.junk_tier != "auto_hide"]
+                if prices:
+                    store.record_snapshot(watch_id=item.id, platform="ebay", prices=prices)
+        per_watch_summary.append(
+            {
+                "watch_id": item.id,
+                "ebay_kept": kept_count,
+                "ebay_rejected": rejected_count,
+            }
+        )
+
+    if args.output:
+        digest_path = Path(args.output).expanduser().resolve()
+    else:
+        stamp = datetime.now().strftime("%Y-%m-%d")
+        digest_path = Path("./digests") / f"{stamp}_deal_digest.html"
+
+    generated = generate_deal_digest(
+        watch_items=items, store=store, learner=learner, output_path=digest_path
+    )
+    scrubber_path = None
+    if args.export_scrubber:
+        scrubber_path = export_scrubber_sync(
+            watch_items=items,
+            store=store,
+            learner=learner,
+            output_path=Path(args.export_scrubber),
+        )
+
+    result = {
+        "digest_html": str(generated),
+        "scrubber_sync_json": str(scrubber_path) if scrubber_path else None,
+        "db_path": str(store.db_path),
+        "watches": per_watch_summary,
+    }
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"Weekly Deal Digest generated: {generated}")
+        if scrubber_path:
+            print(f"Userscript sync exported:   {scrubber_path}")
+        for row in per_watch_summary:
+            print(
+                f"  - {row['watch_id']}: eBay kept={row['ebay_kept']}, filtered_junk={row['ebay_rejected']}"
+            )
+    return 0
+
+
+def _cmd_watch_export_scrubber(args: argparse.Namespace) -> int:
+    wl_path = _resolve_watchlist_path(args.watchlist)
+    items = load_watchlist(wl_path)
+    store = BuyHistoryStore(Path(args.db) if args.db else None)
+    learner = JunkLearner().fit(store.list_zap_feedback())
+    out_path = export_scrubber_sync(
+        watch_items=items,
+        store=store,
+        learner=learner,
+        output_path=Path(args.output),
+    )
+    if args.json:
+        print(json.dumps({"scrubber_sync_json": str(out_path)}, indent=2))
+    else:
+        print(f"Exported scrubber sync bundle: {out_path}")
+    return 0
+
+
+def _cmd_watch_schedule_unit(args: argparse.Namespace) -> int:
+    unit_dir = Path(args.output_dir).expanduser().resolve()
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    repo_dir = Path(__file__).resolve().parent
+    cli_path = Path(__file__).resolve()
+    wl_arg = f" --watchlist {Path(args.watchlist).expanduser().resolve()}" if args.watchlist else ""
+
+    service_content = (
+        "[Unit]\n"
+        "Description=Local Sales Posting Tool Weekly Buy Deal Check\n\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        f"WorkingDirectory={repo_dir}\n"
+        f"ExecStart={sys.executable} {cli_path} watch check{wl_arg}\n"
+    )
+    timer_content = (
+        "[Unit]\n"
+        "Description=Weekly Buy Deal Check Timer (WSL Catch-Up Enabled)\n\n"
+        "[Timer]\n"
+        f"OnCalendar={args.calendar}\n"
+        "Persistent=true\n\n"
+        "[Install]\n"
+        "WantedBy=timers.target\n"
+    )
+    service_file = unit_dir / "local-sales-watch.service"
+    timer_file = unit_dir / "local-sales-watch.timer"
+    service_file.write_text(service_content, encoding="utf-8")
+    timer_file.write_text(timer_content, encoding="utf-8")
+    if args.json:
+        print(
+            json.dumps(
+                {"service": str(service_file), "timer": str(timer_file)}, indent=2
+            )
+        )
+    else:
+        print(f"Wrote systemd --user service: {service_file}")
+        print(f"Wrote systemd --user timer:   {timer_file}")
+        print("Enable inside WSL with: systemctl --user enable --now local-sales-watch.timer")
+    return 0
+
+
+def _add_watch_subcommands(p_watch: argparse.ArgumentParser) -> None:
+    wsub = p_watch.add_subparsers(dest="watch_command", required=True)
+
+    w_init = wsub.add_parser("init", help="Create starter watchlist.yaml and initialize SQLite store.")
+    w_init.add_argument("--watchlist", default=None, help=f"Target watchlist path (default: {DEFAULT_WATCHLIST_PATH}).")
+    w_init.add_argument("--db", default=None, help=f"SQLite DB path (default: {DEFAULT_BUY_DB_PATH}).")
+    w_init.add_argument("--force", action="store_true", help="Overwrite existing watchlist with examples.")
+    w_init.add_argument("--json", action="store_true")
+    w_init.set_defaults(func=_cmd_watch_init)
+
+    w_add = wsub.add_parser("add", help="Add or update a product or category hunt in the watchlist.")
+    w_add.add_argument("--watchlist", default=None)
+    w_add.add_argument("--db", default=None)
+    w_add.add_argument("--name", required=True)
+    w_add.add_argument("--kind", choices=("product", "category"), default="product")
+    w_add.add_argument("--query", default=None)
+    w_add.add_argument("--brand", default=None)
+    w_add.add_argument("--model-number", default=None)
+    w_add.add_argument("--asin", default=None, help="Amazon ASIN for CamelCamelCamel links/benchmarks.")
+    w_add.add_argument("--ccc-low", type=float, default=None)
+    w_add.add_argument("--ccc-avg", type=float, default=None)
+    w_add.add_argument("--target-price", type=float, default=None)
+    w_add.add_argument("--max-price", type=float, default=None)
+    w_add.add_argument("--min-floor", type=float, default=None)
+    w_add.add_argument("--ebay-category-id", default=None)
+    w_add.add_argument("--must-include", nargs="+", default=None)
+    w_add.add_argument("--exclude", nargs="+", default=None)
+    w_add.add_argument("--postal-code", default="22201")
+    w_add.add_argument("--radius-miles", type=int, default=25)
+    w_add.add_argument("--json", action="store_true")
+    w_add.set_defaults(func=_cmd_watch_add)
+
+    w_list = wsub.add_parser("list", help="List configured buy watchlist items.")
+    w_list.add_argument("--watchlist", default=None)
+    w_list.add_argument("--json", action="store_true")
+    w_list.set_defaults(func=_cmd_watch_list)
+
+    w_ingest = wsub.add_parser("ingest", help="Ingest CCC RSS/emails, Craigslist/Freecycle alerts, and Zapper JSON.")
+    w_ingest.add_argument("--watchlist", default=None)
+    w_ingest.add_argument("--db", default=None)
+    w_ingest.add_argument("--eml-dir", default=None, help="Directory of .eml/.mbox alert emails.")
+    w_ingest.add_argument("--mbox", default=None, help="Single .mbox file.")
+    w_ingest.add_argument("--ccc-rss", action="append", default=None, help="CamelCamelCamel RSS URL or XML file.")
+    w_ingest.add_argument("--zaps-json", default=None, help="JSON exported from userscript or deal_digest.html.")
+    w_ingest.add_argument("--imap-host", default=None)
+    w_ingest.add_argument("--imap-user", default=None)
+    w_ingest.add_argument("--imap-password", default=None, help="Or set LSPT_IMAP_PASSWORD env var.")
+    w_ingest.add_argument("--imap-folder", default="INBOX")
+    w_ingest.add_argument("--json", action="store_true")
+    w_ingest.set_defaults(func=_cmd_watch_ingest)
+
+    w_train = wsub.add_parser("train", help="Retrain local Naive Bayes junk predictor from stored zap feedback.")
+    w_train.add_argument("--db", default=None)
+    w_train.add_argument("--json", action="store_true")
+    w_train.set_defaults(func=_cmd_watch_train)
+
+    w_check = wsub.add_parser("check", help="Run weekly eBay Browse API anti-junk check + build deal_digest.html.")
+    w_check.add_argument("--watchlist", default=None)
+    w_check.add_argument("--db", default=None)
+    w_check.add_argument("--output", default=None, help="Output deal_digest.html path.")
+    w_check.add_argument("--ebay-fixture", default=None, help="Optional offline Browse API JSON fixture.")
+    w_check.add_argument("--skip-ebay", action="store_true", help="Skip live eBay Browse API calls.")
+    w_check.add_argument("--export-scrubber", default=None, help="Also write scrubber_sync.json for userscript.")
+    w_check.add_argument("--json", action="store_true")
+    w_check.set_defaults(func=_cmd_watch_check)
+
+    w_exp = wsub.add_parser("export-scrubber", help="Export benchmarks + trained junk model for desktop userscript.")
+    w_exp.add_argument("--watchlist", default=None)
+    w_exp.add_argument("--db", default=None)
+    w_exp.add_argument("--output", default="scrubber_sync.json")
+    w_exp.add_argument("--json", action="store_true")
+    w_exp.set_defaults(func=_cmd_watch_export_scrubber)
+
+    w_sched = wsub.add_parser("schedule-unit", help="Generate WSL systemd --user service & weekly Persistent=true timer.")
+    w_sched.add_argument("--watchlist", default=None)
+    w_sched.add_argument("--calendar", default="weekly")
+    w_sched.add_argument("--output-dir", default="~/.config/systemd/user")
+    w_sched.add_argument("--json", action="store_true")
+    w_sched.set_defaults(func=_cmd_watch_schedule_unit)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

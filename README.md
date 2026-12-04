@@ -1,6 +1,8 @@
 # local-sales-posting-tool
 
-A Linux / WSL2-native CLI and browser automation workflow for batching item photos, creating an **oldest-photo date-stamped album** (locally + optional Google Photos sync), composing **shared + platform-unique descriptions**, and uploading/posting to user-selected combinations of **Craigslist**, **Facebook Marketplace**, and **Freecycle** (`freecycle.com` / `freecycle.org`).
+A Linux / WSL2-native **Buy + Sell** CLI and desktop browser automation suite for:
+- **Selling**: batching item photos, creating an **oldest-photo date-stamped album** (locally + optional Google Photos sync), stripping EXIF/XMP metadata, composing **shared + platform-unique descriptions**, comparing local cash vs. **eBay + ShipBoss** profitability, and uploading/posting to **Craigslist**, **Facebook Marketplace**, **Freecycle** (`freecycle.com` / `freecycle.org`), and **eBay**.
+- **Buying (Desktop-First)**: running scheduled weekly deal checks across **eBay Browse API** (with anti-junk landed-cost re-ranking), **Amazon / CamelCamelCamel**, **Craigslist**, **Facebook Marketplace**, and **Freecycle**, tracking price history in local SQLite, generating a self-contained **Weekly HTML Deal Digest** (`deal_digest.html`), and providing a desktop uBlock-style **`Alt+Z` Element Zapper** + local self-learning junk predictor (`userscripts/marketplace-zapper-scrubber.user.js`).
 
 > **WSL Isolation:** Everything runs strictly inside Linux/WSL (`~/.config/local-sales-posting-tool/` and your project directory). It never touches your Windows host installation.
 
@@ -27,9 +29,14 @@ A Linux / WSL2-native CLI and browser automation workflow for batching item phot
   - **Common Text** appears in *every* generated description (e.g. `Cash only. No shipping available, no checks, no electronic payment apps. Meet in Arlington, VA.`).
   - **Service-Unique Text** appears *only* on that platform (e.g. Craigslist chat/email relay instructions only on Craigslist).
   - Generates per-service `.txt` files, `listing_bundle.json`, and an offline `launchpad.html` with photo thumbnails, 1-click Copy Title / Copy Description buttons, and direct links.
-- **Photo Upload & Posting Automation (`local_sales/posters.py` + Userscript)**:
+- **Photo Upload & Posting Automation (`local_sales/posters.py` + Userscripts)**:
   - **Playwright Persistent Profile (`post` / `run`)**: Launches Chromium with a persistent WSL profile (`~/.config/local-sales-posting-tool/browser-profile`), opens your selected target tabs, fills title/price/location/description, selects the mapped **condition dropdown** when present, uploads all EXIF-stripped album photos via `<input type="file">`, and pauses in `--submit-mode review` so you can verify before publishing.
-  - **Violentmonkey Userscript ([userscript/local-sales-autofill.user.js](userscript/local-sales-autofill.user.js))**: Adds a floating autofill widget on Craigslist, Facebook Marketplace, and Freecycle posting pages that reads `listing_bundle.json` and fills forms + condition dropdowns.
+  - **Sell Autofill Userscript ([userscripts/local-sales-autofill.user.js](userscripts/local-sales-autofill.user.js))**: Adds a floating autofill widget on Craigslist, Facebook Marketplace, Freecycle, and eBay posting pages that reads `listing_bundle.json` and fills forms + condition dropdowns.
+- **Desktop Buying, Anti-Junk eBay Ranking, `Alt+Z` Zapper & Deal Digest (`local_sales/buying/`)**:
+  - **Anti-Junk eBay Browse Ranker (`ebay_buyer.py`)**: Queries official eBay Browse API (`sort=bestMatch`) with price floors and condition filters, strips cables/empty boxes/parts/multi-variation bait, scores via the local junk learner, and re-sorts verified matches by lowest true landed cost (`price + shipping`).
+  - **Sanctioned Alert Ingestion (`alerts_ingest.py`)**: Parses CamelCamelCamel RSS XML & alert emails, Craigslist saved-search alert emails, Freecycle / Trash Nothing town emails, and desktop userscript captures into local SQLite (`~/.config/local-sales-posting-tool/buy_history.sqlite3`).
+  - **Desktop `Alt+Z` Element Zapper & Local Junk Learner (`userscripts/marketplace-zapper-scrubber.user.js`, `junk_learner.py`)**: Press `Alt+Z` on Facebook Marketplace, Craigslist, eBay, Freecycle, or inside `deal_digest.html` to 1-click zap bait listings (`$1` *"make me an offer"*, etc.); trains a local Naive Bayes model on your zaps and restores without auto-submitting platform reports.
+  - **Weekly HTML Deal Digest (`digest.py`)**: Generates a self-contained `deal_digest.html` with cross-platform comparison matrices, inline SVG price-history charts, and 1-click verification links.
 
 ## Quick Start (WSL)
 
@@ -91,6 +98,27 @@ Preview the Google Photos album creation payload:
 ```
 
 To upload to Google Photos directly, export an OAuth 2.0 Bearer token with `https://www.googleapis.com/auth/photoslibrary.appendonly` into `GOOGLE_PHOTOS_ACCESS_TOKEN` and pass `--sync-google-photos`.
+
+### 5. Buying Watchlist, Weekly Deal Digest & `Alt+Z` Zapper
+
+```bash
+# 1. Initialize starter watchlist & SQLite price-history store
+./local_sales_poster.py watch init
+
+# 2. Add a product (with Amazon ASIN / CamelCamelCamel benchmarks) or broad local hunt
+./local_sales_poster.py watch add \
+  --name "Sony WH-1000XM5" --asin B09XS7JWHH \
+  --ccc-low 248 --ccc-avg 328 --target-price 190 --max-price 235 --min-floor 75
+
+# 3. Ingest alert emails / CCC RSS / exported Alt+Z zaps & captures
+./local_sales_poster.py watch ingest --eml-dir ./alerts --zaps-json ./zaps_and_captures.json
+
+# 4. Run eBay Browse API anti-junk check (uses EBAY_CLIENT_ID / EBAY_CLIENT_SECRET) + build HTML digest
+./local_sales_poster.py watch check --export-scrubber ./scrubber_sync.json
+
+# 5. Generate a weekly systemd --user timer inside WSL (Persistent=true)
+./local_sales_poster.py watch schedule-unit
+```
 
 ## Running Tests
 

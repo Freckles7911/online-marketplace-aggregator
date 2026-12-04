@@ -1,0 +1,41 @@
+# Example buying watchlist for local-sales-posting-tool
+# Copy to ~/.config/local-sales-posting-tool/watchlist.yaml (or ./watchlist.yaml, gitignored)
+
+items:
+  - id: sony-wh-1000xm5
+    name: "Sony WH-1000XM5 Headphones"
+    kind: product
+    query: "Sony WH-1000XM5"
+    brand: Sony
+    model_number: WH-1000XM5
+    amazon_asin: B09XS7JWHH
+    ccc_low_price: 248.0
+    ccc_avg_price: 328.0
+    target_price: 190.0
+    max_price: 235.0
+    min_price_floor: 75.0
+    ebay_category_id: "112529"
+    postal_code: "22201"
+    radius_miles: 25
+    allowed_conditions: [new, open_box, like_new, very_good, good]
+    must_include: [wh-1000xm5, sony]
+    exclude_keywords: [earpad, ear pad, cushion, headband cover, hinge, carrying case only]
+    platforms: [amazon, ebay, craigslist, facebook, freecycle]
+    notes: "Check earcup wear on local pickups; verify USB-C charging."
+
+  - id: herman-miller-aeron-local
+    name: "Herman Miller Aeron Chair (Local Hunt)"
+    kind: category
+    query: "Herman Miller Aeron"
+    brand: "Herman Miller"
+    ccc_avg_price: 750.0
+    target_price: 325.0
+    max_price: 425.0
+    min_price_floor: 120.0
+    postal_code: "22201"
+    radius_miles: 20
+    allowed_conditions: [new, open_box, like_new, very_good, good]
+    must_include: [aeron]
+    exclude_keywords: [arm pad, armpad, caster, wheel, cylinder, mesh seat pan, lumbar pad]
+    platforms: [amazon, ebay, craigslist, facebook, freecycle]
+    notes: "Prefer Size B or C; check hydraulic cylinder and tilt lock."

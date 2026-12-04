@@ -14,5 +14,18 @@ token.json
 *.zip
 *.log
 
+# Personal buying watchlists, SQLite databases, alert archives, digests, and sync files
+watchlist.yaml
+watchlist.yml
+watchlist.json
+*.sqlite3
+*.db
+digests/
+alerts/
+.env
+scrubber_sync.json
+zaps_and_captures.json
+digest_zaps.json
+
 # Playwright / browser session artifacts
 browser-profile/

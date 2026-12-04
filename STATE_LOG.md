@@ -4,6 +4,29 @@
 
 ---
 
+## 2026-12-03T23:01:36-05:00 — Session Handoff: Desktop Buy + Sell Unification, Alt+Z Element Zapper & Local Junk Learner
+- **Completed**:
+  - Committed M2.5 eBay/ShipBoss comparison changes (`d938e9f`), updated `STEERAGE.md` to formalize the unified Desktop-First **Buy + Sell** scope, hardened `.gitignore`, and consolidated userscripts into `userscripts/` (`git mv userscript/local-sales-autofill.user.js userscripts/local-sales-autofill.user.js`).
+  - Implemented zero-dependency `local_sales/buying/` package (`watchlist.py`, `storage.py`, `junk_learner.py`, `ebay_buyer.py`, `alerts_ingest.py`, `digest.py`) plus `watchlist.example.yaml`:
+    - Official eBay Browse API client (`sort=bestMatch` -> deterministic anti-junk filter + `JunkLearner` scoring -> lowest landed-cost re-ranking).
+    - Sanctioned ingestion for CamelCamelCamel RSS/emails, Craigslist alert emails, Freecycle / Trash Nothing alerts, optional IMAP polling (`imaplib`), and userscript/digest JSON feedback.
+    - Pure-stdlib Laplace-smoothed Naive Bayes + structural feature `JunkLearner` with explainable log-odds reasons, two-tier confidence (`suspect` vs. `auto_hide`), and compact JS weight export.
+    - Self-contained `deal_digest.html` generator with cross-platform price comparison, inline SVG sparklines, 1-click verification links, and built-in `Alt+Z` Element Zapper.
+  - Created desktop userscript `userscripts/marketplace-zapper-scrubber.user.js` (`@grant none`) supporting `Alt+Z` Element Zapper, live in-browser Naive Bayes scoring, deal benchmark badges, and `scrubber_sync.json` / `zaps_and_captures.json` round-trips across Facebook Marketplace, Craigslist, eBay, and Freecycle.
+  - Added `watch` subcommands (`init`, `add`, `list`, `ingest`, `train`, `check`, `export-scrubber`, `schedule-unit`) to `local_sales_poster.py` and updated `README.md`.
+  - Added `tests/test_buying.py` and verified all **15/15** tests passing (`python3 -m unittest discover -s tests -v`) with zero warnings.
+  - Generated a live demo digest at `/tmp/lspt-buy-demo/deal_digest.html` served on `http://localhost:8792/deal_digest.html`.
+- **In Progress / Current State**:
+  - Milestones M1, M2, and M3 complete and verified; ready to push `main` and sync `~/brain`.
+- **Next Steps**:
+  - Inspect `http://localhost:8792/deal_digest.html` in the browser to preview the cross-platform matrix, SVG price history charts, and `Alt+Z` zapper.
+  - Install `userscripts/marketplace-zapper-scrubber.user.js` in desktop Firefox + Violentmonkey.
+  - Optionally configure `EBAY_CLIENT_ID` / `EBAY_CLIENT_SECRET`, CamelCamelCamel RSS/email alerts, and enable `local-sales-watch.timer` via `watch schedule-unit`.
+- **Blockers / Decisions Needed**:
+  - None.
+
+---
+
 ## 2026-11-25T19:05:04-05:00 — Session Summary: Handoff for eBay/ShipBoss Audit & Trial
 - **Completed**:
   - Re-verified the eBay/ShipBoss feature end-to-end with a demo: `analyze --compare-ebay --ebay-price 280 --weight-lbs 1.5` recommends EBAY (eBay net $234.27 vs. local $220.00), and `prepare ... --targets craigslist facebook --compare-ebay` auto-appended `ebay` to services and generated `listings/ebay.txt` + `launchpad.html` (demo output in `/tmp/lspt-demo/out/`, served at `http://localhost:8791/launchpad.html`).
